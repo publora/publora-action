@@ -46,7 +46,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: $/
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # actionlint 1.7.12 rejects the $/ self-repository syntax
+      - uses: ./ # zizmor: ignore[self-repository]
         with:
           api-key: not-used-in-dry-run
           platforms: publora-playground
