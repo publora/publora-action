@@ -112,7 +112,7 @@ describe("toPlainText", () => {
     const [entry] = parseChangelog(RELEASE_PLEASE);
     assert.equal(
       toPlainText(entry?.body ?? ""),
-      "⚠ BREAKING CHANGES:\n\n• api: drop Node 18\n\nFeatures:\n\n• api: add streaming responses (#120)",
+      "⚠ BREAKING CHANGES:\n• api: drop Node 18\n\nFeatures:\n• api: add streaming responses (#120)",
     );
     assert.doesNotMatch(toPlainText("- a\n\n[1.0.0]: https://x.test/compare"), /https/);
   });

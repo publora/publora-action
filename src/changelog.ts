@@ -85,6 +85,8 @@ export function toPlainText(body: string): string {
       continue;
     }
 
+    if (!line.trim() && out.at(-1)?.endsWith(":")) continue;
+
     const bullet = line.match(/^(\s*)[-*+]\s+(.*)$/);
     const text = bullet ? `${bullet[1]}• ${stripInline(bullet[2] ?? "")}` : stripInline(line);
     out.push(text.replace(/\s*\((?=[0-9]*[a-f])[0-9a-f]{7,40}\)/g, "").trimEnd());
