@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { idempotencyKey, run } from "../src/run.ts";
 
+const BEFORE_SHA = "a".repeat(40);
 const BEFORE = "## [1.0.0] - 2026-11-01\n- First release\n";
 const AFTER = "## [1.1.0] - 2026-12-04\n### Added\n- Dark mode\n\n" + BEFORE;
 
@@ -62,8 +63,8 @@ const deps = (impl: typeof fetch) => ({ fetch: impl, sleep: async () => {} });
 
 describe("run", () => {
   test("posts the entry added by a push and reports it", async () => {
-    const { impl, posts } = fakeFetch({ "before-sha": BEFORE, "after-sha": AFTER });
-    const code = await run(env("push", { before: "before-sha" }), deps(impl));
+    const { impl, posts } = fakeFetch({ [BEFORE_SHA]: BEFORE, "after-sha": AFTER });
+    const code = await run(env("push", { before: BEFORE_SHA }), deps(impl));
 
     assert.equal(code, 0);
     assert.equal(posts.length, 1);
@@ -80,23 +81,29 @@ describe("run", () => {
     assert.equal(posts.length, 0);
   });
 
+  test("rejects a push event whose before is not a commit SHA", async () => {
+    const { impl, posts } = fakeFetch({ "after-sha": AFTER });
+    assert.equal(await run(env("push", { before: "main?ref=x" }), deps(impl)), 1);
+    assert.equal(posts.length, 0);
+  });
+
   test("takes a newly added changelog as the baseline", async () => {
-    const { impl, posts } = fakeFetch({ "before-sha": null, "after-sha": AFTER });
-    assert.equal(await run(env("push", { before: "before-sha" }), deps(impl)), 0);
+    const { impl, posts } = fakeFetch({ [BEFORE_SHA]: null, "after-sha": AFTER });
+    assert.equal(await run(env("push", { before: BEFORE_SHA }), deps(impl)), 0);
     assert.equal(posts.length, 0);
   });
 
   test("posts nothing when the changelog did not gain entries", async () => {
-    const { impl, posts } = fakeFetch({ "before-sha": AFTER, "after-sha": AFTER.replace("Dark mode", "Dark theme") });
-    assert.equal(await run(env("push", { before: "before-sha" }), deps(impl)), 0);
+    const { impl, posts } = fakeFetch({ [BEFORE_SHA]: AFTER, "after-sha": AFTER.replace("Dark mode", "Dark theme") });
+    assert.equal(await run(env("push", { before: BEFORE_SHA }), deps(impl)), 0);
     assert.equal(posts.length, 0);
     assert.match(read("output"), /count<<ghadelimiter_[\w-]+\n0\n/);
   });
 
   test("refuses to post more entries than max-posts", async () => {
     const many = "## 1.4.0\n- d\n## 1.3.0\n- c\n## 1.2.0\n- b\n## 1.1.0\n- a\n" + BEFORE;
-    const { impl, posts } = fakeFetch({ "before-sha": BEFORE, "after-sha": many });
-    assert.equal(await run(env("push", { before: "before-sha" }), deps(impl)), 1);
+    const { impl, posts } = fakeFetch({ [BEFORE_SHA]: BEFORE, "after-sha": many });
+    assert.equal(await run(env("push", { before: BEFORE_SHA }), deps(impl)), 1);
     assert.equal(posts.length, 0);
     assert.ok(logs.some((l) => l.startsWith("::error::4 new changelog entries exceed max-posts (3)")));
   });
@@ -115,8 +122,8 @@ describe("run", () => {
 
   test("dry run prints the post with workflow commands disabled", async () => {
     const hostile = "## 1.1.0\n- ::add-mask::leak\n- ::error::fake\n" + BEFORE;
-    const { impl, posts } = fakeFetch({ "before-sha": BEFORE, "after-sha": hostile });
-    assert.equal(await run(env("push", { before: "before-sha" }, { "INPUT_DRY-RUN": "true" }), deps(impl)), 0);
+    const { impl, posts } = fakeFetch({ [BEFORE_SHA]: BEFORE, "after-sha": hostile });
+    assert.equal(await run(env("push", { before: BEFORE_SHA }, { "INPUT_DRY-RUN": "true" }), deps(impl)), 0);
     assert.equal(posts.length, 0);
 
     const start = logs.findIndex((l) => l.startsWith("::stop-commands::"));
@@ -128,24 +135,24 @@ describe("run", () => {
   });
 
   test("fails the step when Publora rejects a post", async () => {
-    const { impl } = fakeFetch({ "before-sha": BEFORE, "after-sha": AFTER }, [
+    const { impl } = fakeFetch({ [BEFORE_SHA]: BEFORE, "after-sha": AFTER }, [
       new Response(JSON.stringify({ error: "Platform not connected", code: "PLATFORM_NOT_CONNECTED" }), { status: 400 }),
     ]);
-    assert.equal(await run(env("push", { before: "before-sha" }), deps(impl)), 1);
+    assert.equal(await run(env("push", { before: BEFORE_SHA }), deps(impl)), 1);
     assert.match(read("summary"), /\| 1\.1\.0 \| failed \| Publora API 400 PLATFORM_NOT_CONNECTED: Platform not connected \|/);
   });
 
   test("skips an entry already sent with different content", async () => {
-    const { impl } = fakeFetch({ "before-sha": BEFORE, "after-sha": AFTER }, [
+    const { impl } = fakeFetch({ [BEFORE_SHA]: BEFORE, "after-sha": AFTER }, [
       new Response(JSON.stringify({ code: "IDEMPOTENCY_KEY_CONFLICT" }), { status: 422 }),
     ]);
-    assert.equal(await run(env("push", { before: "before-sha" }), deps(impl)), 0);
+    assert.equal(await run(env("push", { before: BEFORE_SHA }), deps(impl)), 0);
     assert.ok(logs.some((l) => l.startsWith("::warning::1.1.0: already sent")));
   });
 
   test("rejects an unknown template placeholder before posting", async () => {
-    const { impl, posts } = fakeFetch({ "before-sha": BEFORE, "after-sha": AFTER });
-    const code = await run(env("push", { before: "before-sha" }, { INPUT_TEMPLATE: "{{vesion}}" }), deps(impl));
+    const { impl, posts } = fakeFetch({ [BEFORE_SHA]: BEFORE, "after-sha": AFTER });
+    const code = await run(env("push", { before: BEFORE_SHA }, { INPUT_TEMPLATE: "{{vesion}}" }), deps(impl));
     assert.equal(code, 1);
     assert.equal(posts.length, 0);
   });

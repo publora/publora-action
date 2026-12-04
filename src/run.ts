@@ -22,6 +22,7 @@ interface Outcome {
 }
 
 const ZERO_SHA = /^0+$/;
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export async function run(env: NodeJS.ProcessEnv, deps: Deps): Promise<number> {
   let config: Config;
@@ -62,6 +63,10 @@ export async function run(env: NodeJS.ProcessEnv, deps: Deps): Promise<number> {
       if (!before || ZERO_SHA.test(before)) {
         runner.notice("No previous commit to compare with (new branch). Nothing to post.");
         return finish([], config, env);
+      }
+      if (!COMMIT_SHA.test(before)) {
+        runner.error("The push event has no valid `before` commit SHA.");
+        return 1;
       }
       const previous = await read(before);
       if (previous === null) {

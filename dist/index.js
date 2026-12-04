@@ -265,7 +265,7 @@ async function createPost(request, fetchImpl = fetch, sleep = (ms) => new Promis
 }
 
 // src/run.ts
-var ZERO_SHA = /^0+$/;
+var ZERO_SHA = /^0+$/, COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 async function run(env, deps) {
   let config;
   try {
@@ -287,6 +287,8 @@ async function run(env, deps) {
       let before = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8")).before ?? "";
       if (!before || ZERO_SHA.test(before))
         return notice("No previous commit to compare with (new branch). Nothing to post."), finish([], config, env);
+      if (!COMMIT_SHA.test(before))
+        return error("The push event has no valid `before` commit SHA."), 1;
       let previous = await read(before);
       if (previous === null)
         return notice(`${config.changelog} was added in this push; its entries are taken as the baseline. Nothing to post.`), finish([], config, env);
