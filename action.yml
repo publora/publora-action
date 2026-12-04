@@ -1,0 +1,48 @@
+name: Publora Changelog Poster
+description: Turn new CHANGELOG.md entries merged into your branch into social posts via Publora - drafts by default.
+author: Publora
+
+branding:
+  icon: send
+  color: blue
+
+inputs:
+  api-key:
+    description: Publora API key. Pass it from a repository secret.
+    required: true
+  platforms:
+    description: Publora connection IDs to post to, separated by commas or newlines (e.g. linkedin-Tz9W5i6ZYG). Use publora-playground to test without publishing.
+    required: true
+  changelog:
+    description: Path to the changelog file, relative to the repository root.
+    default: CHANGELOG.md
+  mode:
+    description: draft - create a draft in Publora; schedule - schedule at scheduled-time; publish - publish now.
+    default: draft
+  scheduled-time:
+    description: ISO 8601 time with a time zone, required for mode schedule (e.g. 2027-01-15T09:00:00Z).
+  template:
+    description: "Post template. Placeholders: {{name}}, {{repository}}, {{version}}, {{title}}, {{date}}, {{body}}, {{url}}."
+    default: "{{name}} {{version}}\n\n{{body}}"
+  max-posts:
+    description: Fail without posting if a single run finds more new entries than this.
+    default: "3"
+  dry-run:
+    description: Print the posts to the log instead of sending them.
+    default: "false"
+  github-token:
+    description: Token used to read the changelog through the GitHub API. Needs contents read.
+    default: ${{ github.token }}
+  api-url:
+    description: Publora API base URL.
+    default: https://api.publora.com
+
+outputs:
+  posts:
+    description: JSON array of created posts - [{ "version", "postGroupId", "scheduledTime" }].
+  count:
+    description: Number of posts created.
+
+runs:
+  using: node24
+  main: dist/index.js
