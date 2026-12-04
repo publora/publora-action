@@ -9,6 +9,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   analysis:
     name: Scorecard
@@ -17,9 +21,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read
-      security-events: write
-      id-token: write
+      actions: read # read workflow runs for the Dangerous-Workflow check
+      security-events: write # upload SARIF to code scanning
+      id-token: write # sign results published to scorecard.dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
