@@ -10,9 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- Posts new `CHANGELOG.md` entries to Publora as drafts, scheduled posts or immediate publications.
-- Keep a Changelog and release-please heading formats.
-- `max-posts` limit, `dry-run` mode and per-entry `Idempotency-Key`.
+- Posts folders added to `social/` through Publora as drafts, scheduled posts or immediate publications.
+- Per-network text files (`linkedin.md`, `x.md`, ...) and front matter for mode and time.
+- `source: changelog` for new Keep a Changelog and release-please entries.
+- `max-posts` limit, `dry-run` mode and per-post `Idempotency-Key`.
 
 [Unreleased]: https://github.com/publora/publora-action/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/publora/publora-action/releases/tag/v1.0.0

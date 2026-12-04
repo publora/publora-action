@@ -132,7 +132,22 @@ function render(template, values) {
 }
 
 // src/config.ts
-var MODES = ["draft", "schedule", "publish"], PLATFORM_ID = /^[a-z0-9]+-[^\s/?#]+$/;
+var MODES = ["draft", "schedule", "publish"], SOURCES = ["posts", "changelog"], DEFAULT_PATH = { posts: "social", changelog: "CHANGELOG.md" }, PLATFORM_ID = /^[a-z0-9]+-[^\s/?#]+$/;
+function resolveSchedule(rawMode, rawTime, now) {
+  let mode = rawMode || "draft";
+  if (!MODES.includes(mode))
+    throw Error(`\`mode\` must be one of: ${MODES.join(", ")}.`);
+  if (mode !== "schedule") {
+    if (rawTime)
+      throw Error("`scheduled-time` is only used with `mode: schedule`.");
+    return { mode };
+  }
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(rawTime) || Number.isNaN(Date.parse(rawTime)))
+    throw Error("Mode `schedule` needs `scheduled-time` in ISO 8601 with a time zone, e.g. 2027-01-15T09:00:00Z.");
+  if (Date.parse(rawTime) <= now.getTime())
+    throw Error(`\`scheduled-time\` ${rawTime} is in the past.`);
+  return { mode, scheduledTime: new Date(rawTime).toISOString() };
+}
 function readConfig(env, now = /* @__PURE__ */ new Date) {
   let input = (name) => getInput(name, env), apiKey = input("api-key");
   if (!apiKey)
@@ -143,21 +158,15 @@ function readConfig(env, now = /* @__PURE__ */ new Date) {
   let invalid = platforms.filter((id) => !PLATFORM_ID.test(id));
   if (invalid.length)
     throw Error(`Invalid platform ID: ${invalid.join(", ")}. Expected IDs like linkedin-Tz9W5i6ZYG.`);
-  let changelog = input("changelog") || "CHANGELOG.md";
-  if (changelog.startsWith("/") || changelog.split("/").includes(".."))
-    throw Error("Input `changelog` must be a path relative to the repository root.");
-  let mode = input("mode") || "draft";
-  if (!MODES.includes(mode))
-    throw Error(`Input \`mode\` must be one of: ${MODES.join(", ")}.`);
-  let scheduledTime, rawTime = input("scheduled-time");
-  if (mode === "schedule") {
-    if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(rawTime) || Number.isNaN(Date.parse(rawTime)))
-      throw Error("Mode `schedule` needs `scheduled-time` in ISO 8601 with a time zone, e.g. 2027-01-15T09:00:00Z.");
-    if (Date.parse(rawTime) <= now.getTime())
-      throw Error(`\`scheduled-time\` ${rawTime} is in the past.`);
-    scheduledTime = new Date(rawTime).toISOString();
-  } else if (rawTime)
-    throw Error("`scheduled-time` is only used with `mode: schedule`.");
+  let source = input("source") || "posts";
+  if (!SOURCES.includes(source))
+    throw Error(`Input \`source\` must be one of: ${SOURCES.join(", ")}.`);
+  let path = (input("path") || DEFAULT_PATH[source]).replace(/\/+$/, "");
+  if (path.startsWith("/") || path.split("/").includes(".."))
+    throw Error("Input `path` must be relative to the repository root.");
+  let post = input("post");
+  if (post && (source !== "posts" || !/^[\w.-]+$/.test(post) || post.startsWith(".")))
+    throw Error("Input `post` takes a folder name inside `path` and works only with `source: posts`.");
   let maxPosts = Number(input("max-posts") || "3");
   if (!Number.isInteger(maxPosts) || maxPosts < 1)
     throw Error("Input `max-posts` must be a positive integer.");
@@ -173,9 +182,10 @@ function readConfig(env, now = /* @__PURE__ */ new Date) {
   return {
     apiKey,
     platforms,
-    changelog,
-    mode,
-    scheduledTime,
+    source,
+    path,
+    post,
+    ...resolveSchedule(input("mode"), input("scheduled-time"), now),
     template: input("template") || DEFAULT_TEMPLATE,
     maxPosts,
     dryRun: dryRunRaw === "true",
@@ -185,11 +195,11 @@ function readConfig(env, now = /* @__PURE__ */ new Date) {
 }
 
 // src/github.ts
-async function readRepoFile({ apiUrl, token, repository, path, ref }, fetchImpl = fetch) {
-  let encodedPath = path.split("/").map(encodeURIComponent).join("/"), url = `${apiUrl}/repos/${repository}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`, response = await fetchImpl(url, {
+async function getContent(repo, path, ref, accept, fetchImpl) {
+  let encodedPath = path.split("/").map(encodeURIComponent).join("/"), url = `${repo.apiUrl}/repos/${repo.repository}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`, response = await fetchImpl(url, {
     headers: {
-      Accept: "application/vnd.github.raw+json",
-      Authorization: `Bearer ${token}`,
+      Accept: accept,
+      Authorization: `Bearer ${repo.token}`,
       "X-GitHub-Api-Version": "2022-11-28"
     },
     signal: AbortSignal.timeout(30000)
@@ -198,7 +208,63 @@ async function readRepoFile({ apiUrl, token, repository, path, ref }, fetchImpl 
     return null;
   if (!response.ok)
     throw Error(`GitHub API returned ${response.status} for ${path}@${ref.slice(0, 12)}. The token needs \`contents: read\` on this repository.`);
-  return response.text();
+  return response;
+}
+async function readFile(repo, path, ref, fetchImpl = fetch) {
+  let response = await getContent(repo, path, ref, "application/vnd.github.raw+json", fetchImpl);
+  return response ? response.text() : null;
+}
+async function listDir(repo, path, ref, fetchImpl = fetch) {
+  let response = await getContent(repo, path, ref, "application/vnd.github+json", fetchImpl);
+  if (!response)
+    return null;
+  let body = await response.json();
+  if (!Array.isArray(body))
+    throw Error(`${path} is a file, expected a directory.`);
+  return body.map((entry) => ({
+    name: String(entry.name),
+    type: String(entry.type)
+  }));
+}
+
+// src/posts.ts
+var FRONTMATTER_KEYS = /* @__PURE__ */ new Set(["mode", "scheduled-time"]), NETWORK_ALIASES = { x: "twitter" };
+function parseFrontmatter(source) {
+  let normalized = source.replace(/^﻿/, "").replace(/\r\n?/g, `
+`), match = normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  if (!match)
+    return { meta: {}, text: normalized.trim() };
+  let meta = {};
+  for (let line of (match[1] ?? "").split(`
+`)) {
+    if (!line.trim() || line.trimStart().startsWith("#"))
+      continue;
+    let pair = line.match(/^([\w-]+):\s*(.*?)\s*$/);
+    if (!pair)
+      throw Error(`Cannot read front matter line: ${line}`);
+    let [, key = "", rawValue = ""] = pair;
+    if (!FRONTMATTER_KEYS.has(key))
+      throw Error(`Unknown front matter key \`${key}\`. Allowed: ${[...FRONTMATTER_KEYS].join(", ")}.`);
+    meta[key] = rawValue.replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return { meta, text: normalized.slice(match[0].length).trim() };
+}
+function networkOf(file) {
+  let name = file.replace(/\.md$/, "");
+  return NETWORK_ALIASES[name] ?? name;
+}
+function planVariants(files, platforms) {
+  let byFile = /* @__PURE__ */ new Map, uncovered = [], networkFiles = new Map(files.filter((f) => f.name !== "post.md").map((f) => [networkOf(f.name), f.name])), hasDefault = files.some((f) => f.name === "post.md");
+  for (let id of platforms) {
+    let file = networkFiles.get(id.split("-")[0] ?? "") ?? (hasDefault ? "post.md" : void 0);
+    if (!file) {
+      uncovered.push(id);
+      continue;
+    }
+    byFile.set(file, [...byFile.get(file) ?? [], id]);
+  }
+  let variants = files.filter((f) => byFile.has(f.name)).map((f) => ({ file: f.name, ...parseFrontmatter(f.source), platforms: byFile.get(f.name) ?? [] })), unusedFiles = files.filter((f) => !byFile.has(f.name)).map((f) => f.name);
+  return { variants, unusedFiles, uncovered };
 }
 
 // src/version.ts
@@ -266,6 +332,9 @@ async function createPost(request, fetchImpl = fetch, sleep = (ms) => new Promis
 
 // src/run.ts
 var ZERO_SHA = /^0+$/, COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+class Stop extends Error {
+}
 async function run(env, deps) {
   let config;
   try {
@@ -277,82 +346,132 @@ async function run(env, deps) {
   let eventName = env.GITHUB_EVENT_NAME ?? "";
   if (eventName.startsWith("pull_request"))
     return error(`publora-action does not run on ${eventName}: it would post changes that are not merged.`), 1;
-  let repository = env.GITHUB_REPOSITORY ?? "", sha = env.GITHUB_SHA ?? "", read = (ref) => readRepoFile({ apiUrl: env.GITHUB_API_URL ?? "https://api.github.com", token: config.githubToken, repository, path: config.changelog, ref }, deps.fetch), entries;
+  let drafts;
   try {
-    let current = await read(sha);
-    if (current === null)
-      return error(`${config.changelog} not found at ${sha.slice(0, 12)}.`), 1;
-    let after = parseChangelog(current);
-    if (eventName === "push") {
-      let before = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8")).before ?? "";
-      if (!before || ZERO_SHA.test(before))
-        return notice("No previous commit to compare with (new branch). Nothing to post."), finish([], config, env);
-      if (!COMMIT_SHA.test(before))
-        return error("The push event has no valid `before` commit SHA."), 1;
-      let previous = await read(before);
-      if (previous === null)
-        return notice(`${config.changelog} was added in this push; its entries are taken as the baseline. Nothing to post.`), finish([], config, env);
-      entries = newEntries(parseChangelog(previous), after);
-    } else
-      entries = after.slice(0, 1);
+    let ctx = {
+      env,
+      config,
+      repo: { apiUrl: env.GITHUB_API_URL ?? "https://api.github.com", token: config.githubToken, repository: env.GITHUB_REPOSITORY ?? "" },
+      sha: env.GITHUB_SHA ?? "",
+      before: eventName === "push" ? pushBefore(env) : null,
+      fetch: deps.fetch,
+      now: deps.now ?? /* @__PURE__ */ new Date
+    };
+    drafts = config.source === "posts" ? await postDrafts(ctx) : await changelogDrafts(ctx);
   } catch (err) {
+    if (err instanceof Stop)
+      return notice(err.message), finish([], config, env);
     return error(err.message), 1;
   }
-  if (!entries.length)
-    return info(`No new entries in ${config.changelog}.`), finish([], config, env);
-  if (entries.length > config.maxPosts)
-    return error(`${entries.length} new changelog entries exceed max-posts (${config.maxPosts}). Nothing was posted. Raise max-posts if this is intended.`), 1;
-  let [, name = repository] = repository.split("/"), url = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repository}/blob/${sha}/${config.changelog}`, outcomes = [];
-  for (let entry of entries) {
-    let content;
-    try {
-      content = render(config.template, {
-        name,
-        repository,
-        version: entry.version,
-        title: entry.heading,
-        date: entry.date,
-        body: toPlainText(entry.body),
-        url
-      });
-    } catch (err) {
-      return error(err.message), 1;
-    }
-    if (!content) {
-      outcomes.push({ version: entry.version, status: "failed", error: "rendered post is empty" });
+  if (!drafts.length)
+    return info(`Nothing new in ${config.path}.`), finish([], config, env);
+  let outcomes = [];
+  for (let draft of drafts) {
+    if (!draft.content) {
+      outcomes.push({ label: draft.label, mode: draft.mode, status: "failed", error: "post text is empty" });
       continue;
     }
     if (config.dryRun) {
-      printUntrusted(`Dry run: ${entry.version}`, content), outcomes.push({ version: entry.version, status: "dry-run" });
+      printUntrusted(`Dry run: ${draft.label} → ${draft.platforms.join(", ")}`, draft.content), outcomes.push({ label: draft.label, mode: draft.mode, status: "dry-run" });
       continue;
     }
     try {
-      let result = await createPost({
-        apiUrl: config.apiUrl,
-        apiKey: config.apiKey,
-        idempotencyKey: idempotencyKey(repository, config.changelog, entry.key),
-        content,
-        platforms: config.platforms,
-        mode: config.mode,
-        scheduledTime: config.scheduledTime
-      }, deps.fetch, deps.sleep);
+      let result = await createPost({ apiUrl: config.apiUrl, apiKey: config.apiKey, idempotencyKey: idempotencyKey(draft.key), ...draft }, deps.fetch, deps.sleep);
       if (result.status === "duplicate") {
-        warning(`${entry.version}: already sent to Publora with different content in the last 24 hours. Skipped.`), outcomes.push({ version: entry.version, status: "duplicate" });
+        warning(`${draft.label}: already sent to Publora with different content in the last 24 hours. Skipped.`), outcomes.push({ label: draft.label, mode: draft.mode, status: "duplicate" });
         continue;
       }
-      result.warnings.forEach((message) => warning(`${entry.version}: ${message}`)), outcomes.push({ version: entry.version, status: "created", postGroupId: result.postGroupId, scheduledTime: result.scheduledTime });
+      result.warnings.forEach((message) => warning(`${draft.label}: ${message}`)), outcomes.push({ label: draft.label, mode: draft.mode, status: "created", postGroupId: result.postGroupId, scheduledTime: result.scheduledTime });
     } catch (err) {
       let message = err instanceof PubloraError ? err.message : String(err);
-      error(`${entry.version}: ${message}`), outcomes.push({ version: entry.version, status: "failed", error: message });
+      error(`${draft.label}: ${message}`), outcomes.push({ label: draft.label, mode: draft.mode, status: "failed", error: message });
     }
   }
   return finish(outcomes, config, env);
 }
-function idempotencyKey(repository, path, entryKey) {
-  return `publora-action-${createHash("sha256").update(`${repository}\x00${path}\x00${entryKey}`).digest("hex")}`;
+function pushBefore(env) {
+  let before = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8")).before ?? "";
+  if (!before || ZERO_SHA.test(before))
+    throw new Stop("No previous commit to compare with (new branch). Nothing to post.");
+  if (!COMMIT_SHA.test(before))
+    throw Error("The push event has no valid `before` commit SHA.");
+  return before;
+}
+function checkLimit(count, what, config) {
+  if (count > config.maxPosts)
+    throw Error(`${count} new ${what} exceed max-posts (${config.maxPosts}). Nothing was posted. Raise max-posts if this is intended.`);
+}
+async function postDrafts(ctx) {
+  let { config, repo, sha } = ctx, folders = async (ref) => (await listDir(repo, config.path, ref, ctx.fetch))?.filter((e) => e.type === "dir").map((e) => e.name) ?? null, slugs;
+  if (config.post)
+    slugs = [config.post];
+  else if (ctx.before) {
+    let current = await folders(sha);
+    if (current === null)
+      throw new Stop(`${config.path}/ does not exist at this commit. Nothing to post.`);
+    let previous = new Set(await folders(ctx.before) ?? []);
+    slugs = current.filter((name) => !previous.has(name)).sort();
+  } else
+    throw Error("With `source: posts`, run on push or set the `post` input to the folder to send.");
+  checkLimit(slugs.length, "posts", config);
+  let drafts = [];
+  for (let slug of slugs) {
+    let dir = `${config.path}/${slug}`, entries = await listDir(repo, dir, sha, ctx.fetch);
+    if (entries === null)
+      throw Error(`${dir}/ not found at ${sha.slice(0, 12)}.`);
+    let names = entries.filter((e) => e.type === "file" && e.name.endsWith(".md")).map((e) => e.name).sort(), files = await Promise.all(names.map(async (name) => ({ name, source: await readFile(repo, `${dir}/${name}`, sha, ctx.fetch) ?? "" }))), plan = planVariants(files, config.platforms);
+    if (plan.unusedFiles.length)
+      warning(`${dir}: no connection in \`platforms\` uses ${plan.unusedFiles.join(", ")}.`);
+    if (plan.uncovered.length)
+      notice(`${dir}: no post.md and no network file for ${plan.uncovered.join(", ")}; skipped.`);
+    for (let variant of plan.variants) {
+      let time = variant.meta["scheduled-time"] ?? "", schedule = variant.meta.mode || time ? resolveSchedule(variant.meta.mode ?? (time ? "schedule" : config.mode), time, ctx.now) : { mode: config.mode, scheduledTime: config.scheduledTime };
+      drafts.push({
+        label: `${slug}/${variant.file}`,
+        key: `${repo.repository}\x00${dir}/${variant.file}`,
+        content: variant.text,
+        platforms: variant.platforms,
+        ...schedule
+      });
+    }
+  }
+  return drafts;
+}
+async function changelogDrafts(ctx) {
+  let { config, repo, sha, env } = ctx, current = await readFile(repo, config.path, sha, ctx.fetch);
+  if (current === null)
+    throw Error(`${config.path} not found at ${sha.slice(0, 12)}.`);
+  let after = parseChangelog(current), entries = after.slice(0, 1);
+  if (ctx.before) {
+    let previous = await readFile(repo, config.path, ctx.before, ctx.fetch);
+    if (previous === null)
+      throw new Stop(`${config.path} was added in this push; its entries are taken as the baseline. Nothing to post.`);
+    entries = newEntries(parseChangelog(previous), after);
+  }
+  checkLimit(entries.length, "changelog entries", config);
+  let [, name = repo.repository] = repo.repository.split("/"), url = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo.repository}/blob/${sha}/${config.path}`;
+  return entries.map((entry) => ({
+    label: entry.version,
+    key: `${repo.repository}\x00${config.path}\x00${entry.key}`,
+    content: render(config.template, {
+      name,
+      repository: repo.repository,
+      version: entry.version,
+      title: entry.heading,
+      date: entry.date,
+      body: toPlainText(entry.body),
+      url
+    }),
+    platforms: config.platforms,
+    mode: config.mode,
+    scheduledTime: config.scheduledTime
+  }));
+}
+function idempotencyKey(key) {
+  return `publora-action-${createHash("sha256").update(key).digest("hex")}`;
 }
 function finish(outcomes, config, env) {
-  let posts = outcomes.filter((o) => o.status === "created").map(({ version, postGroupId, scheduledTime }) => ({ version, postGroupId, scheduledTime }));
+  let posts = outcomes.filter((o) => o.status === "created").map(({ label, postGroupId, scheduledTime }) => ({ name: label, postGroupId, scheduledTime }));
   if (setOutput("posts", JSON.stringify(posts), env), setOutput("count", String(posts.length), env), outcomes.length)
     appendSummary(summary(outcomes, config), env);
   return outcomes.some((o) => o.status === "failed") ? 1 : 0;
@@ -360,13 +479,13 @@ function finish(outcomes, config, env) {
 function summary(outcomes, config) {
   let cell = (value) => value.replace(/[|<>]/g, (c) => `\\${c}`).replace(/\n/g, " "), rows = outcomes.map((o) => {
     let detail = o.error ?? o.postGroupId ?? (o.status === "dry-run" ? "not sent" : "");
-    return `| ${cell(o.version)} | ${o.status} | ${cell(detail ?? "")} | ${o.scheduledTime ?? ""} |`;
+    return `| ${cell(o.label)} | ${o.status} | ${o.mode ?? ""} | ${cell(detail ?? "")} | ${o.scheduledTime ?? ""} |`;
   });
   return [
-    `### Publora: ${config.dryRun ? "dry run" : config.mode}`,
+    `### Publora${config.dryRun ? ": dry run" : ""}`,
     "",
-    "| Entry | Status | Post group / error | Scheduled |",
-    "|---|---|---|---|",
+    "| Post | Status | Mode | Post group / error | Scheduled |",
+    "|---|---|---|---|---|",
     ...rows
   ].join(`
 `);

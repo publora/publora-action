@@ -1,5 +1,5 @@
-name: Publora Changelog Poster
-description: Turn new CHANGELOG.md entries merged into your branch into social posts via Publora - drafts by default.
+name: Publora Social Posts
+description: Publish social posts written in your repository - a social/ folder or CHANGELOG.md - through Publora. Drafts by default.
 author: Publora
 
 branding:
@@ -13,25 +13,29 @@ inputs:
   platforms:
     description: Publora connection IDs to post to, separated by commas or newlines (e.g. linkedin-Tz9W5i6ZYG). Use publora-playground to test without publishing.
     required: true
-  changelog:
-    description: Path to the changelog file, relative to the repository root.
-    default: CHANGELOG.md
+  source:
+    description: posts - one folder per post in path; changelog - new entries of a Keep a Changelog file.
+    default: posts
+  path:
+    description: Posts folder or changelog file, relative to the repository root. Defaults to social for posts and CHANGELOG.md for changelog.
+  post:
+    description: Send this post folder (name inside path) regardless of the event. Useful with workflow_dispatch.
   mode:
-    description: draft - create a draft in Publora; schedule - schedule at scheduled-time; publish - publish now.
+    description: draft - create a draft in Publora; schedule - schedule at scheduled-time; publish - publish now. A post file can override it.
     default: draft
   scheduled-time:
     description: ISO 8601 time with a time zone, required for mode schedule (e.g. 2027-01-15T09:00:00Z).
   template:
-    description: "Post template. Placeholders: {{name}}, {{repository}}, {{version}}, {{title}}, {{date}}, {{body}}, {{url}}."
+    description: "Changelog source only. Placeholders: {{name}}, {{repository}}, {{version}}, {{title}}, {{date}}, {{body}}, {{url}}."
     default: "{{name}} {{version}}\n\n{{body}}"
   max-posts:
-    description: Fail without posting if a single run finds more new entries than this.
+    description: Fail without posting if a single run finds more new posts or entries than this.
     default: "3"
   dry-run:
     description: Print the posts to the log instead of sending them.
     default: "false"
   github-token:
-    description: Token used to read the changelog through the GitHub API. Needs contents read.
+    description: Token used to read the repository through the GitHub API. Needs contents read.
     default: ${{ github.token }}
   api-url:
     description: Publora API base URL.
@@ -39,7 +43,7 @@ inputs:
 
 outputs:
   posts:
-    description: JSON array of created posts - [{ "version", "postGroupId", "scheduledTime" }].
+    description: JSON array of created posts - [{ "name", "postGroupId", "scheduledTime" }].
   count:
     description: Number of posts created.
 

@@ -50,10 +50,20 @@ jobs:
         with:
           persist-credentials: false
       # actionlint 1.7.12 rejects the $/ self-repository syntax
-      - uses: ./ # zizmor: ignore[self-repository]
+      - name: Posts folder
+        uses: ./ # zizmor: ignore[self-repository]
+        with:
+          api-key: not-used-in-dry-run
+          platforms: linkedin-example, twitter-example, bluesky-example
+          path: examples/social
+          post: 2026-12-10-dark-mode
+          dry-run: true
+      - name: Changelog
+        uses: ./ # zizmor: ignore[self-repository]
         with:
           api-key: not-used-in-dry-run
           platforms: publora-playground
+          source: changelog
           dry-run: true
 
   lint-workflows:

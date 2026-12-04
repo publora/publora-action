@@ -2,12 +2,19 @@ import { getInput } from "./runner.ts";
 import { DEFAULT_TEMPLATE } from "./template.ts";
 import type { Mode } from "./publora.ts";
 
-export interface Config {
-  apiKey: string;
-  platforms: string[];
-  changelog: string;
+export type Source = "posts" | "changelog";
+
+export interface Schedule {
   mode: Mode;
   scheduledTime?: string;
+}
+
+export interface Config extends Schedule {
+  apiKey: string;
+  platforms: string[];
+  source: Source;
+  path: string;
+  post: string;
   template: string;
   maxPosts: number;
   dryRun: boolean;
@@ -16,7 +23,23 @@ export interface Config {
 }
 
 const MODES: readonly Mode[] = ["draft", "schedule", "publish"];
+const SOURCES: readonly Source[] = ["posts", "changelog"];
+const DEFAULT_PATH: Record<Source, string> = { posts: "social", changelog: "CHANGELOG.md" };
 const PLATFORM_ID = /^[a-z0-9]+-[^\s/?#]+$/;
+
+export function resolveSchedule(rawMode: string, rawTime: string, now: Date): Schedule {
+  const mode = (rawMode || "draft") as Mode;
+  if (!MODES.includes(mode)) throw new Error(`\`mode\` must be one of: ${MODES.join(", ")}.`);
+  if (mode !== "schedule") {
+    if (rawTime) throw new Error("`scheduled-time` is only used with `mode: schedule`.");
+    return { mode };
+  }
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(rawTime) || Number.isNaN(Date.parse(rawTime))) {
+    throw new Error("Mode `schedule` needs `scheduled-time` in ISO 8601 with a time zone, e.g. 2027-01-15T09:00:00Z.");
+  }
+  if (Date.parse(rawTime) <= now.getTime()) throw new Error(`\`scheduled-time\` ${rawTime} is in the past.`);
+  return { mode, scheduledTime: new Date(rawTime).toISOString() };
+}
 
 export function readConfig(env: NodeJS.ProcessEnv, now = new Date()): Config {
   const input = (name: string) => getInput(name, env);
@@ -31,24 +54,17 @@ export function readConfig(env: NodeJS.ProcessEnv, now = new Date()): Config {
     throw new Error(`Invalid platform ID: ${invalid.join(", ")}. Expected IDs like linkedin-Tz9W5i6ZYG.`);
   }
 
-  const changelog = input("changelog") || "CHANGELOG.md";
-  if (changelog.startsWith("/") || changelog.split("/").includes("..")) {
-    throw new Error("Input `changelog` must be a path relative to the repository root.");
+  const source = (input("source") || "posts") as Source;
+  if (!SOURCES.includes(source)) throw new Error(`Input \`source\` must be one of: ${SOURCES.join(", ")}.`);
+
+  const path = (input("path") || DEFAULT_PATH[source]).replace(/\/+$/, "");
+  if (path.startsWith("/") || path.split("/").includes("..")) {
+    throw new Error("Input `path` must be relative to the repository root.");
   }
 
-  const mode = (input("mode") || "draft") as Mode;
-  if (!MODES.includes(mode)) throw new Error(`Input \`mode\` must be one of: ${MODES.join(", ")}.`);
-
-  let scheduledTime: string | undefined;
-  const rawTime = input("scheduled-time");
-  if (mode === "schedule") {
-    if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(rawTime) || Number.isNaN(Date.parse(rawTime))) {
-      throw new Error("Mode `schedule` needs `scheduled-time` in ISO 8601 with a time zone, e.g. 2027-01-15T09:00:00Z.");
-    }
-    if (Date.parse(rawTime) <= now.getTime()) throw new Error(`\`scheduled-time\` ${rawTime} is in the past.`);
-    scheduledTime = new Date(rawTime).toISOString();
-  } else if (rawTime) {
-    throw new Error("`scheduled-time` is only used with `mode: schedule`.");
+  const post = input("post");
+  if (post && (source !== "posts" || !/^[\w.-]+$/.test(post) || post.startsWith("."))) {
+    throw new Error("Input `post` takes a folder name inside `path` and works only with `source: posts`.");
   }
 
   const maxPosts = Number(input("max-posts") || "3");
@@ -66,9 +82,10 @@ export function readConfig(env: NodeJS.ProcessEnv, now = new Date()): Config {
   return {
     apiKey,
     platforms,
-    changelog,
-    mode,
-    scheduledTime,
+    source,
+    path,
+    post,
+    ...resolveSchedule(input("mode"), input("scheduled-time"), now),
     template: input("template") || DEFAULT_TEMPLATE,
     maxPosts,
     dryRun: dryRunRaw === "true",
